@@ -2,11 +2,11 @@
 
 Modular, systematic, risk-first quantitative trading research and paper-trading platform built in Python 3.12+.
 
-> **Safety Notice**: This repository is currently at **Stage 3 (Indicator Engine) - complete**.
+> **Safety Notice**: This repository is currently at **Stage 4 (Market Regime Detector) - complete**.
 > - Default runtime mode is **`paper`**.
 > - **Live trading (`mode: live` or `risk.live_trading_enabled: true`) is disabled and rejected at validation time.**
 > - **Withdrawal permissions (`allow_withdrawals`) are unconditionally prohibited.**
-> - No trading strategies, regime detection, exchange connectivity, or execution adapters exist yet. Stage 2 only reads local historical CSV files; Stage 3 only computes indicator values from validated closed candles.
+> - No trading strategies, signals, exchange connectivity, or execution adapters exist yet. Stage 2 only reads local historical CSV files; Stage 3 only computes indicator values; Stage 4 only labels market conditions (descriptive context, not a signal or a validated predictor).
 
 ---
 
@@ -20,7 +20,7 @@ Modular, systematic, risk-first quantitative trading research and paper-trading 
 
 ---
 
-## Repository Structure (Stages 0-3)
+## Repository Structure (Stages 0-4)
 
 ```text
 t-bot/
@@ -29,7 +29,8 @@ t-bot/
 ├── config/
 │   ├── default.yaml                   # Safe paper-only baseline defaults
 │   ├── research.yaml                  # Research hypothesis overlay (Spec Section 11)
-│   └── datasets.example.yaml          # Example historical CSV dataset configuration (Stage 2)
+│   ├── datasets.example.yaml          # Example historical CSV dataset configuration (Stage 2)
+│   └── regime.example.yaml            # Example regime detector thresholds (Stage 4, hypotheses)
 ├── docs/
 │   ├── architecture.md                # Layering, domain contracts, Stage 2 data engine, Stage 3 indicators
 │   ├── master_spec.md                 # Master Development Specification v1.0
@@ -39,7 +40,8 @@ t-bot/
 │   ├── data/                          # Stage 2: CSV loader, validation, quality reports, candle store
 │   ├── domain/                        # Stage 1: immutable domain models, enums, events, protocols
 │   ├── indicators/                    # Stage 3: SMA, EMA, RSI, ATR, ADX, Bollinger (Decimal, warm-up aware)
-│   └── logging/                       # UTC JSON structured logging & recursive secret redaction
+│   ├── logging/                       # UTC JSON structured logging & recursive secret redaction
+│   └── regime/                        # Stage 4: rule-based regime classifier with reason codes
 ├── tests/
 │   ├── conftest.py                    # Isolated environment & logger fixtures
 │   └── unit/                          # Unit tests (config, logging, domain, data, import boundaries)
@@ -175,6 +177,25 @@ Behavior highlights: warm-up points carry no values (never zero); duplicate, out
 
 ---
 
+## Market Regime Detector (Stage 4)
+
+Stage 4 labels the market at the latest closed candle as `UPTREND`, `DOWNTREND`, `RANGE`, `EXPANSION`, `HIGH_VOLATILITY` or `UNKNOWN` using deterministic, configurable rules over the Stage 3 indicators. The label is descriptive context only: it is not a trading signal, and the rules are unvalidated hypotheses with no demonstrated predictive value. Full details (hierarchy, thresholds, reason codes, limitations) are in `docs/architecture.md` Section 10.
+
+```python
+from pathlib import Path
+
+from tradingbot.regime import classify_regime, load_regime_config
+
+config = load_regime_config(Path("config/regime.example.yaml"))  # or RegimeConfig() defaults
+result = classify_regime(snapshot, config)  # never raises for data problems
+print(result.regime, [reason.value for reason in result.reasons])
+print(result.indicators["adx"], result.config_fingerprint)
+```
+
+Behavior highlights: stale, degraded, gapped, incomplete or look-ahead data, too little history, or unavailable indicators always yield `UNKNOWN` with a stable reason code (`DATA_QUALITY_REJECTED`, `INSUFFICIENT_HISTORY`, `INDICATOR_UNAVAILABLE`); the data-quality gates cannot be configured away; `RANGE` needs positive evidence and is never a fallback; conflicting evidence yields `UNKNOWN`; the default precedence is `HIGH_VOLATILITY` > `EXPANSION` > `TREND` > `RANGE` (configurable and validated). Results are frozen, JSON-serializable and carry the thresholds used plus a configuration fingerprint. No confidence score is produced.
+
+---
+
 ## Running Verification Checks
 
 Run the full quality gate from the activated `.venv`:
@@ -197,4 +218,4 @@ Run the full quality gate from the activated `.venv`:
 
 ## Roadmap Status
 
-See `docs/progress.md` and `docs/master_spec.md` for stage-by-stage acceptance criteria (Stages 0-3 complete; Stage 4 - Market Regime Detector is not started and awaits separate approval).
+See `docs/progress.md` and `docs/master_spec.md` for stage-by-stage acceptance criteria (Stages 0-4 complete; Stage 5 - Strategy Modules is not started and awaits separate approval).

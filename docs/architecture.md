@@ -1,4 +1,4 @@
-# Architecture & Contract Specification (Stages 1-3)
+# Architecture & Contract Specification (Stages 1-4)
 
 ## 1. Architectural Layering & Dependency Rule
 
@@ -329,3 +329,153 @@ Expected values are independent of the implementation: hand-derived worked examp
 - Neutral degenerate-case conventions (RSI 50, DI/DX 0) are documented choices, not market-validated.
 - One `symbol` and `timeframe` per call; no multi-timeframe alignment; no volume-based indicators; no Donchian channels (deferred).
 - Output values are limited by the domain Decimal bounds (see 9.6).
+
+---
+
+## 10. Market Regime Detector (Stage 4)
+
+A deterministic, rule-based, explainable classifier that labels the market state at the latest closed candle of a decision-ready `MarketSnapshot`. It produces **descriptive context only**: no signals, entries, exits, scores, sizing, portfolio, risk-engine changes, execution or exchange access. Every rule, threshold and weight is an **unvalidated research hypothesis**. The classifier has not been shown to predict anything or to be profitable.
+
+### 10.1 Layering and Dependency Graph
+
+```text
+regime ---> indicators ---> domain
+regime ---> domain
+regime ---> pydantic, PyYAML (config loader only), safe stdlib
+```
+
+- `regime` imports only `domain`, `indicators`, `pydantic`, `yaml` and stdlib (no `data`, `config`, `logging`, network/process/DB modules, `math` or `random`; no `float`). No other layer imports `regime`. All AST-enforced in `tests/unit/test_bootstrap_smoke.py`.
+- The existing Stage 1 `Regime` enum is reused unchanged. Indicators are not recomputed: EMA, ADX and ATR come from the Stage 3 engine (`calculate_indicators_for_snapshot`). Classification logic lives only in `regime`.
+- Modules: `config.py` (`RegimeConfig`, YAML loader, fingerprint), `models.py` (`RegimeClassification`, `RegimeReason`, evidence enums), `features.py` (derived features), `rules.py` (pure evidence and precedence functions), `detector.py` (`classify_regime`), `exceptions.py`.
+- `MarketSnapshot.regime` is never mutated; consumers read `RegimeClassification.regime`.
+
+### 10.2 Regime Definitions
+
+| Regime | Meaning in this detector |
+| :--- | :--- |
+| `UPTREND` / `DOWNTREND` | Strong ADX **and** EMA order, slow-EMA slope, DI ordering and the close's side of the mid EMA all agree on one direction |
+| `RANGE` | Positive evidence of directionless, quiet price action: weak ADX, flat slow EMA, narrow fast/slow EMA spread |
+| `EXPANSION` | ATR as a fraction of price is at least `expansion_ratio` times its own recent baseline |
+| `HIGH_VOLATILITY` | ATR as a fraction of price is at or above an absolute configured limit |
+| `UNKNOWN` | Fail-safe: bad or insufficient data, conflicting evidence, indeterminate strength, or no rule matched |
+
+### 10.3 Inputs and Features
+
+All values are read at the latest closed candle `t` or from candles strictly before it. The Stage 3 outputs are already quantized to 18 decimal places; derived features are `Decimal`, computed in a local 100-digit context and quantized to 18 places (round-half-even).
+
+| Feature | Definition |
+| :--- | :--- |
+| `close` | close of candle `t` |
+| `ema_fast`, `ema_mid`, `ema_slow` | EMA(20), EMA(50), EMA(200) (periods configurable) |
+| `adx`, `plus_di`, `minus_di` | Stage 3 ADX(14) with +DI/-DI |
+| `atr` | Stage 3 ATR(14) |
+| `atr_fraction` | `ATR_t / close_t` |
+| `slow_slope` | `(EMA_slow[t] - EMA_slow[t-k]) / EMA_slow[t-k]`, `k = slope_lookback` |
+| `atr_baseline` | arithmetic mean of `ATR_i / close_i` for the `B = baseline_lookback` candles `t-B .. t-1` (strictly prior; excludes `t`) |
+| `atr_ratio` | `atr_fraction / atr_baseline`; **absent** only when the baseline is exactly `0` (undefined) |
+
+A feature whose inputs are not all available is absent from the result (`unavailable_features` lists the required ones); nothing is replaced by zero or any default. Because ratios divide 18-place indicator outputs, they carry about `1e-18 / value` relative rounding error (a few units in the 16th significant digit), which is far below any threshold's meaning.
+
+### 10.4 Classification Hierarchy
+
+Evaluated in this order; the first stage that decides, decides.
+
+1. **Gate 0, data quality.** `MarketSnapshot.require_decision_ready()` must pass (closed tail, fresh, quality `OK`) and the Stage 3 candle validator must accept the candles (closed, contiguous, ordered, no look-ahead past the snapshot timestamp). Otherwise: `UNKNOWN` + `DATA_QUALITY_REJECTED`. This is not configurable.
+2. **Gate 1, history.** Fewer than `min_history_candles` candles: `UNKNOWN` + `INSUFFICIENT_HISTORY`.
+3. **Gate 2, availability.** Any required feature absent: `UNKNOWN` + `INDICATOR_UNAVAILABLE`. (The config validator guarantees availability once Gate 1 passes, so this is a defensive fail-safe.)
+4. **Rule groups, in `precedence` order** (default `HIGH_VOLATILITY`, `EXPANSION`, `TREND`, `RANGE`); the first that matches decides:
+   - `HIGH_VOLATILITY`: `atr_fraction >= high_volatility_atr_fraction`.
+   - `EXPANSION`: `atr_fraction > 0` and `atr_fraction >= expansion_ratio * atr_baseline` (no division, so a zero baseline is defined: positive volatility appearing from a flat baseline is an expansion; zero stays normal).
+   - `TREND`: `adx >= trend_adx_threshold` and **all four** conditions agree. UP: `ema_fast > ema_mid > ema_slow`, `slow_slope >= +min_trend_slope`, `plus_di > minus_di`, `close > ema_mid`. DOWN: the mirror image. Strong ADX with any disagreement is `CONFLICTING` and does not match.
+   - `RANGE`: `adx <= range_adx_max`, `abs(slow_slope) <= flat_slope_max` and `abs(ema_fast - ema_slow) <= max_ema_spread * close`.
+5. **Fallback: UNKNOWN.** Reason is `CONFLICTING_EVIDENCE` (strong ADX, disagreement), `TREND_STRENGTH_INDETERMINATE` (ADX between the range and trend thresholds) or `TREND_STRENGTH_WEAK` + `NO_REGIME_RULE_MATCHED` (weak ADX but the range conditions fail). RANGE is never the fallback.
+
+Boundary semantics: every threshold comparison is inclusive (`>=` for triggers, `<=` for range limits) and tested exactly at, just below and just above each boundary.
+
+**Why this order.**
+- Safety first: invalid, stale or thin data can never receive a normal regime, and the gates cannot be configured away.
+- `HIGH_VOLATILITY` is first because EMA/ADX are lagging statistics: a trend or range label is least reliable exactly when risk is highest, and downstream consumers should treat this state as risk-off. `EXPANSION` follows because rapidly changing volatility likewise makes trend/range statistics unreliable, but it is a lesser condition.
+- `TREND` precedes `RANGE`, and the two are mutually exclusive by construction (`range_adx_max < trend_adx_threshold`; config validation also requires `TREND` before `RANGE` in `precedence`).
+- Every evidence dimension is evaluated independently of precedence and reported in the result (`trend_evidence`, `volatility_evidence`, `indicators`), so directional context survives when volatility wins.
+
+### 10.5 Configuration (`RegimeConfig`)
+
+Frozen, strict, `extra="forbid"`; all values are hypotheses with safe defaults. The data-quality gates have no configuration field. Loadable with `load_regime_config(path)` from `config/regime.example.yaml` (single top-level `regime:` mapping; quote decimals). It is deliberately not part of the Stage 0 `AppConfig`.
+
+| Field | Default | Rule |
+| :--- | :--- | :--- |
+| `ema_fast_period` / `ema_mid_period` / `ema_slow_period` | 20 / 50 / 200 | strict int 2..1000, `fast < mid < slow` |
+| `adx_period`, `atr_period` | 14, 14 | strict int (ADX 2..1000, ATR 1..1000) |
+| `slope_lookback` (k) | 20 | strict int 1..1000 |
+| `baseline_lookback` (B) | 50 | strict int 2..1000 |
+| `min_history_candles` | 400 | `required_candles <= value <= 5000`, where `required_candles = max(slow + k, 2*adx_period, atr_period + 1 + B)` (220 by default); 400 roughly lets the SMA-seeded slow EMA converge |
+| `trend_adx_threshold` | 25 | in (0, 100) |
+| `range_adx_max` | 20 | in [0, 100) and strictly `< trend_adx_threshold` |
+| `min_trend_slope` | 0.002 | in (0, 1] |
+| `flat_slope_max` | 0.0005 | in [0, 1] and strictly `< min_trend_slope` |
+| `max_ema_spread` | 0.01 | in (0, 1] |
+| `expansion_ratio` | 1.5 | in (1, 10] |
+| `high_volatility_atr_fraction` | 0.03 | in (0, 1]; **timeframe dependent**, use one config per timeframe |
+| `precedence` | HIGH_VOLATILITY, EXPANSION, TREND, RANGE | each group exactly once, `TREND` before `RANGE` |
+
+`RegimeConfig.fingerprint()` is a SHA-256 over canonical sorted JSON of every field plus `REGIME_MODEL_VERSION` (numerically equal decimals hash identically). The result carries the fingerprint, and a result validator rejects a fingerprint that does not match its embedded `thresholds`.
+
+### 10.6 Output Model (`RegimeClassification`)
+
+Frozen, strict, JSON-round-trippable. Fields: `symbol`, `timeframe`, `as_of` (snapshot timestamp), `regime`, `reasons` (ordered, primary first, unique), `trend_evidence` (`UP`/`DOWN`/`NONE`/`CONFLICTING`/`UNAVAILABLE`), `volatility_evidence` (`NORMAL`/`EXPANDING`/`HIGH`/`UNAVAILABLE`), `indicators` (read-only `Decimal` map, available features only), `unavailable_features`, `thresholds` (the full `RegimeConfig`), `config_fingerprint`, `model_version`, `data_quality` (`decision_ready`, snapshot status, staleness, age, latest bar time, candle count, failure detail), and the source timestamps `first_candle_open_time`, `latest_candle_open_time`, `latest_candle_close_time`.
+
+Invariants enforced by validators: `UNKNOWN` requires a blocking reason; a classified regime carries no blocking reason and requires decision-ready data; evidence must be consistent with the regime (for example `UPTREND` requires `trend_evidence=UP`); data-unavailable results report `UNAVAILABLE` evidence; look-ahead timestamps are rejected (except in a rejected result describing the offending data).
+
+**No confidence score.** The rules are binary threshold tests; a percentage would be arbitrary. Reason codes, indicator values and the embedded thresholds show how close a result was to a boundary.
+
+### 10.7 Reason Codes
+
+Each code has exactly one meaning (documented on `RegimeReason`).
+
+| Code | Meaning |
+| :--- | :--- |
+| `DATA_QUALITY_REJECTED` | Snapshot not decision-ready, or candles failed indicator-input validation (gap, look-ahead, ordering, incomplete) |
+| `INSUFFICIENT_HISTORY` | Fewer candles than `min_history_candles` |
+| `INDICATOR_UNAVAILABLE` | A required feature is not available |
+| `VOLATILITY_ABOVE_THRESHOLD` | `atr_fraction >= high_volatility_atr_fraction` |
+| `VOLATILITY_EXPANDING` | `atr_fraction >= expansion_ratio * baseline` (and positive) |
+| `VOLATILITY_WITHIN_LIMITS` | Neither volatility condition holds |
+| `TREND_ALIGNMENT_CONFIRMED` | EMA order, slope, DI ordering and price side agree (direction in `trend_evidence`) |
+| `TREND_STRENGTH_SUFFICIENT` | `adx >= trend_adx_threshold` |
+| `TREND_STRENGTH_WEAK` | `adx <= range_adx_max` |
+| `TREND_STRENGTH_INDETERMINATE` | `range_adx_max < adx < trend_adx_threshold` |
+| `CONFLICTING_EVIDENCE` | Sufficient strength but the directional conditions disagree |
+| `RANGE_CONDITIONS_MET` | Weak ADX, flat slow EMA and narrow EMA spread |
+| `NO_REGIME_RULE_MATCHED` | Usable data but no regime rule matched (fail-safe UNKNOWN) |
+
+Blocking codes (UNKNOWN only): `DATA_QUALITY_REJECTED`, `INSUFFICIENT_HISTORY`, `INDICATOR_UNAVAILABLE`, `TREND_STRENGTH_INDETERMINATE`, `CONFLICTING_EVIDENCE`, `NO_REGIME_RULE_MATCHED`. Volatility codes are also appended as context to trend, range and unknown results when they hold.
+
+### 10.8 UNKNOWN and Data-Quality Behavior
+
+`classify_regime(snapshot, config=None)` never raises for data problems. Anything that is not decision-ready yields `UNKNOWN` with the failure recorded in `data_quality` (`decision_ready=False`, snapshot status, staleness, and a bounded detail string naming the underlying error). Rejected: stale, `DEGRADED`/`STALE`/`GAP_DETECTED`/`INCOMPLETE`/`INVALID` quality, an incomplete candle anywhere (defense in depth beyond the domain model), hidden gaps (never filled), candles closing after the snapshot timestamp, and empty snapshots. Programming errors (invalid configuration objects) still raise. Downstream stages must treat `UNKNOWN` as no-trade.
+
+### 10.9 Example Classifications
+
+Synthetic fixtures (5m candles, default config); expected regimes follow from how each series was built:
+
+| Series | Regime | Reasons (in order) |
+| :--- | :--- | :--- |
+| 500 candles compounding +0.3% each | `UPTREND` | `TREND_ALIGNMENT_CONFIRMED`, `TREND_STRENGTH_SUFFICIENT`, `VOLATILITY_WITHIN_LIMITS` |
+| 500 candles compounding -0.3% each | `DOWNTREND` | same, with `trend_evidence=DOWN` |
+| 500 candles of a period-8 triangle wave | `RANGE` | `RANGE_CONDITIONS_MET`, `TREND_STRENGTH_WEAK`, `VOLATILITY_WITHIN_LIMITS` |
+| 450 calm, then 10 candles with ~1.2% ranges | `EXPANSION` | `VOLATILITY_EXPANDING` |
+| 450 calm, then 50 candles with ~6% ranges | `HIGH_VOLATILITY` | `VOLATILITY_ABOVE_THRESHOLD` |
+| 470 rising candles, then 30 falling | `UNKNOWN` | `CONFLICTING_EVIDENCE`, `TREND_STRENGTH_SUFFICIENT`, `VOLATILITY_WITHIN_LIMITS` |
+| 10 candles | `UNKNOWN` | `INSUFFICIENT_HISTORY` |
+| stale or degraded snapshot | `UNKNOWN` | `DATA_QUALITY_REJECTED` |
+
+### 10.10 Limitations
+
+- The master-spec expansion definition (compression, then a confirmed range break, then rising volatility) is only approximated by ATR-versus-baseline. Donchian/range-break evidence is not available (deferred in Stage 3) and is not used.
+- Spread, liquidity, volume, realized-volatility percentile and multi-timeframe filters are not used (no such data exists yet); the master-spec "stale data" risk-off condition is handled by the data-quality gate.
+- A perfectly flat, zero-range market is reported as `RANGE`; a first non-zero range after a zero baseline is reported as `EXPANSION`.
+- One configuration applies to one timeframe; the absolute ATR-fraction limit must be set per timeframe. There are no per-symbol or per-timeframe overrides.
+- The slow EMA is SMA-seeded and only approximately converged at the default 400 candles; `min_history_candles` is a hypothesis, not a validated number.
+- The classifier is stateless: there is no hysteresis, minimum regime duration or transition smoothing, so labels can flip when features sit near a threshold.
+- No confidence measure, no calibration, and no evidence of predictive value or profitability. Thresholds must be evaluated (Stages 8-9) before being relied upon.
+- Zero-valued features can serialize in scientific notation (for example `0E-18`), a cosmetic artifact of the Stage 3 18-place quantization; the value round-trips exactly.

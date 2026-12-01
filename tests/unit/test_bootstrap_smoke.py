@@ -1,4 +1,4 @@
-"""Stage 0-3 bootstrap and architectural import-boundary verification tests."""
+"""Stage 0-4 bootstrap and architectural import-boundary verification tests."""
 
 import ast
 import sys
@@ -9,7 +9,11 @@ import pytest
 import tradingbot
 
 _ALLOWED_SUBPACKAGES: frozenset[str] = frozenset(
-    {"config", "data", "domain", "indicators", "logging"}
+    {"config", "data", "domain", "indicators", "logging", "regime"}
+)
+_ALLOWED_REGIME_EXTERNAL_IMPORTS: frozenset[str] = frozenset({"pydantic", "yaml"})
+_ALLOWED_REGIME_INTERNAL_PACKAGES: frozenset[str] = frozenset(
+    {"tradingbot.domain", "tradingbot.indicators", "tradingbot.regime"}
 )
 _ALLOWED_INDICATOR_EXTERNAL_IMPORTS: frozenset[str] = frozenset({"pydantic"})
 _ALLOWED_INDICATOR_INTERNAL_PACKAGES: frozenset[str] = frozenset(
@@ -60,7 +64,7 @@ def test_package_version_exposed() -> None:
     assert tradingbot.__version__ == "0.1.0"
 
 
-def test_package_contains_only_stage0_to_stage3_modules() -> None:
+def test_package_contains_only_stage0_to_stage4_modules() -> None:
     present_dirs = {
         child.name
         for child in _package_root().iterdir()
@@ -143,8 +147,36 @@ def test_indicator_layer_depends_only_on_domain_and_pydantic() -> None:
                 )
 
 
-def test_indicator_layer_never_uses_binary_floats() -> None:
-    for py_file in sorted((_package_root() / "indicators").glob("*.py")):
+def test_regime_layer_depends_only_on_domain_indicators_and_safe_libraries() -> None:
+    stdlib_modules = sys.stdlib_module_names
+    regime_files = sorted((_package_root() / "regime").glob("*.py"))
+    assert regime_files
+    for py_file in regime_files:
+        for module in _imported_modules(py_file):
+            top_pkg = module.split(".")[0]
+            if top_pkg == "tradingbot":
+                assert any(_is_within(module, p) for p in _ALLOWED_REGIME_INTERNAL_PACKAGES), (
+                    f"Regime layer {py_file.name} must not depend on {module!r} "
+                    "(no data-store, config, exchange, strategy, risk, or execution coupling)."
+                )
+            elif top_pkg in stdlib_modules:
+                assert top_pkg not in _FORBIDDEN_DATA_STDLIB_MODULES, (
+                    f"Regime layer {py_file.name} must not import network/DB/process module "
+                    f"{module!r}."
+                )
+                assert top_pkg not in {"random", "math"}, (
+                    f"Regime layer {py_file.name} must stay Decimal-based and deterministic "
+                    f"({module!r})."
+                )
+            else:
+                assert top_pkg in _ALLOWED_REGIME_EXTERNAL_IMPORTS, (
+                    f"Forbidden third-party import {module!r} in {py_file.name}"
+                )
+
+
+@pytest.mark.parametrize("package", ["indicators", "regime"])
+def test_calculation_layers_never_use_binary_floats(package: str) -> None:
+    for py_file in sorted((_package_root() / package).glob("*.py")):
         tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
         for node in ast.walk(tree):
             assert not (isinstance(node, ast.Name) and node.id == "float"), (
@@ -161,4 +193,13 @@ def test_other_layers_never_import_indicators(package: str) -> None:
         for module in _imported_modules(py_file):
             assert not _is_within(module, "tradingbot.indicators"), (
                 f"{package}/{py_file.name} must not depend on the indicator layer ({module!r})."
+            )
+
+
+@pytest.mark.parametrize("package", ["domain", "config", "logging", "data", "indicators"])
+def test_other_layers_never_import_regime(package: str) -> None:
+    for py_file in sorted((_package_root() / package).glob("*.py")):
+        for module in _imported_modules(py_file):
+            assert not _is_within(module, "tradingbot.regime"), (
+                f"{package}/{py_file.name} must not depend on the regime layer ({module!r})."
             )

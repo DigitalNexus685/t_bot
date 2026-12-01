@@ -8,7 +8,7 @@
 | **Stage 1** | Architecture & Contracts | **Complete** | Disabled (Fail-Closed) | Immutable domain models, enums, exceptions, events, protocols, `docs/architecture.md`, 110 unit tests passing (95.48% coverage) |
 | **Stage 2** | Market Data Engine | **Complete** | Disabled (Fail-Closed) | Local-CSV loader, validation, `DataQualityReport`, in-memory `HistoricalCandleStore`, look-ahead-safe snapshots, dataset config, 269 unit tests passing (96.61% coverage) |
 | **Stage 3** | Indicator Engine | **Complete** | Disabled (Fail-Closed) | Deterministic Decimal SMA, EMA, RSI, ATR, ADX, Bollinger Bands with explicit warm-up and strict input validation (Donchian and volume features deferred); 565 unit tests passing (96.98% coverage) |
-| **Stage 4** | Regime Detector | Not Started | Disabled | Deterministic regime classification with precedence rules |
+| **Stage 4** | Regime Detector | **Complete** | Disabled (Fail-Closed) | Deterministic, explainable, configurable rule-based regime classification with stable reason codes and fail-safe UNKNOWN; 866 unit tests passing (97.27% coverage) |
 | **Stage 5** | Strategy Modules | Not Started | Disabled | Trend, Mean-Reversion, Momentum-Breakout (isolated from execution) |
 | **Stage 6** | Signal Scoring & Arbitration | Not Started | Disabled | Transparent scoring & conflict resolution |
 | **Stage 7** | Risk Engine | Not Started | Disabled | Standalone position sizing, vetoes, drawdown & loss limits |
@@ -93,3 +93,20 @@
   - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 50 source files`)
   - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`565 passed`, `96.98%` total branch coverage; the 90% threshold is unchanged)
 - **Known limitations**: batch (non-incremental) recomputation; Wilder/EMA values depend on the seed so short histories are less converged; closes-only SMA/EMA/RSI/Bollinger; no alternative smoothing or sample-standard-deviation option; neutral degenerate conventions are unvalidated; no Donchian/volume indicators. See `docs/architecture.md` Section 9.8.
+
+---
+
+## Stage 4 — Market Regime Detector (Complete)
+
+- **Scope**: `src/tradingbot/regime/` only. Descriptive classification into the existing Stage 1 `Regime` enum (`UPTREND`, `DOWNTREND`, `RANGE`, `EXPANSION`, `HIGH_VOLATILITY`, `UNKNOWN`). No strategies, signals, scoring, sizing, portfolio, risk-engine changes, execution, exchange connectivity, streaming, backtesting, optimization, ML or database code. Stage 5 (Strategy Modules) is **not** started. No new dependencies; the stage does not modify Stage 0-3 source code.
+- **Classification**: decision-ready snapshot gate, history gate and availability gate come first (all produce `UNKNOWN`, none are configurable); then rule groups in a configurable, validated precedence (default `HIGH_VOLATILITY` > `EXPANSION` > `TREND` > `RANGE`); `UNKNOWN` is the fail-safe. RANGE requires positive evidence and is never a fallback. Details and rationale are in `docs/architecture.md` Section 10.
+- **Indicators**: Stage 3 EMA(20/50/200), ADX(14) with +DI/-DI and ATR(14); derived `atr_fraction`, `slow_slope`, strictly-prior `atr_baseline` and `atr_ratio`. Nothing is recomputed in the regime layer and no missing value is defaulted.
+- **Output**: frozen, serializable `RegimeClassification` with reason codes (`RegimeReason`), trend and volatility evidence, available indicator values, the thresholds used, a config SHA-256 fingerprint, a model version, data-quality context and source timestamps. No confidence score is provided (it could not be defined transparently).
+- **Configuration**: `RegimeConfig` (strict, bounded, cross-validated) loadable from `config/regime.example.yaml` via `load_regime_config`; every value is an unvalidated hypothesis.
+- **Architecture**: `regime` imports only `domain`, `indicators`, `pydantic`, `yaml` and stdlib; no other layer imports `regime`; no floats (AST-enforced).
+- **Verification checks executed**:
+  - `.\.venv\Scripts\python.exe -m ruff check src tests` -> Passed (`All checks passed!`)
+  - `.\.venv\Scripts\python.exe -m ruff format --check src tests` -> Passed (`63 files already formatted`)
+  - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 63 source files`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`866 passed`, `97.27%` total branch coverage; the 90% threshold is unchanged)
+- **Known limitations**: expansion is only an ATR-versus-baseline approximation (no compression or range-break evidence); no spread, liquidity, volume or multi-timeframe inputs; one config per timeframe; stateless (no hysteresis); `min_history_candles` is a hypothesis; flat zero-range markets classify as RANGE; no predictive or profitability claim. See `docs/architecture.md` Section 10.10.

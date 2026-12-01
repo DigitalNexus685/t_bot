@@ -1,0 +1,36 @@
+# Example regime detector configuration (Stage 4). No credentials belong in this file.
+# Every value is an unvalidated research hypothesis, not a proven constant. Decimal
+# thresholds are quoted strings so YAML never parses them as binary floats.
+# The data-quality gates (decision-ready snapshot, closed candles, no gaps) are NOT configurable.
+regime:
+  # Indicator windows (EMA fast < mid < slow).
+  ema_fast_period: 20
+  ema_mid_period: 50
+  ema_slow_period: 200
+  adx_period: 14
+  atr_period: 14
+  # slow_slope = (EMA_slow[t] - EMA_slow[t-k]) / EMA_slow[t-k], k = slope_lookback.
+  slope_lookback: 20
+  # Volatility baseline: mean of ATR/close over the B candles strictly before the latest one.
+  baseline_lookback: 50
+  # Fewer candles than this always yields UNKNOWN (must cover indicator warm-up).
+  min_history_candles: 400
+
+  # Trend: adx >= trend_adx_threshold AND |slow_slope| >= min_trend_slope (all conditions agree).
+  trend_adx_threshold: "25"
+  min_trend_slope: "0.002"
+  # Range: adx <= range_adx_max AND |slow_slope| <= flat_slope_max AND EMA spread <= max_ema_spread.
+  range_adx_max: "20"
+  flat_slope_max: "0.0005"
+  max_ema_spread: "0.01"
+
+  # Volatility (ATR as a fraction of close; the absolute limit is timeframe dependent).
+  expansion_ratio: "1.5"
+  high_volatility_atr_fraction: "0.03"
+
+  # First matching group wins; UNKNOWN is the final fail-safe. TREND must precede RANGE.
+  precedence:
+    - HIGH_VOLATILITY
+    - EXPANSION
+    - TREND
+    - RANGE
