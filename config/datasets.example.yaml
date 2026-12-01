@@ -1,0 +1,32 @@
+# Example historical dataset configuration (Stage 2). No credentials belong in this file.
+# Relative paths resolve against this file's directory.
+datasets:
+  - path: ../data/raw/btcusdt_5m.csv
+    symbol: BTC/USDT
+    timeframe: 5m
+    # CSV files are never live exchange feeds: use HISTORICAL_FILE (real history) or SYNTHETIC.
+    source_type: HISTORICAL_FILE
+    exchange: unknown
+    source: csv
+    # Close-time convention: EXCLUSIVE (close_time == open_time + timeframe) or
+    # INCLUSIVE_LAST_MILLISECOND (close_time is the bar's last millisecond).
+    close_time_semantics: EXCLUSIVE
+    # Incomplete (is_closed=false) rows: REJECT (default), KEEP_AS_TAIL, or EXCLUDE.
+    incomplete_candle_policy: REJECT
+    # strict: raise on any fatal error. false = diagnostic mode (INVALID report, never decision-ready).
+    strict: true
+    # Treat missing intervals as fatal errors instead of warnings.
+    gaps_are_fatal: false
+    max_reported_issues: 1000
+    # Map canonical fields to your CSV header names (defaults shown for the unchanged ones).
+    csv_schema:
+      open_time: open_time
+      close_time: close_time
+      open: open
+      high: high
+      low: low
+      close: close
+      volume: volume
+      is_closed: is_closed
+      symbol: symbol
+      timeframe: timeframe
