@@ -2,11 +2,11 @@
 
 Modular, systematic, risk-first quantitative trading research and paper-trading platform built in Python 3.12+.
 
-> **Safety Notice**: This repository is currently at **Stage 0 (Project Bootstrap)**.
+> **Safety Notice**: This repository is currently at **Stage 2 (Market Data Engine) - complete**.
 > - Default runtime mode is **`paper`**.
 > - **Live trading (`mode: live` or `risk.live_trading_enabled: true`) is disabled and rejected at validation time.**
 > - **Withdrawal permissions (`allow_withdrawals`) are unconditionally prohibited.**
-> - No trading strategies, indicators, or exchange execution adapters are active in Stage 0.
+> - No trading strategies, indicators, exchange connectivity, or execution adapters exist yet. Stage 2 only reads local historical CSV files.
 
 ---
 
@@ -20,7 +20,7 @@ Modular, systematic, risk-first quantitative trading research and paper-trading 
 
 ---
 
-## Repository Structure (Stage 0)
+## Repository Structure (Stages 0-2)
 
 ```text
 t-bot/
@@ -28,16 +28,20 @@ t-bot/
 ├── .github/workflows/ci.yml           # Automated lint, format, mypy, pytest checks
 ├── config/
 │   ├── default.yaml                   # Safe paper-only baseline defaults
-│   └── research.yaml                  # Research hypothesis overlay (Spec Section 11)
+│   ├── research.yaml                  # Research hypothesis overlay (Spec Section 11)
+│   └── datasets.example.yaml          # Example historical CSV dataset configuration (Stage 2)
 ├── docs/
+│   ├── architecture.md                # Layering, domain contracts, Stage 2 data engine
 │   ├── master_spec.md                 # Master Development Specification v1.0
 │   └── progress.md                    # Stage tracking & verification evidence
 ├── src/tradingbot/
 │   ├── config/                        # Immutable Pydantic v2 models, YAML+env loader, SHA-256 hash
+│   ├── data/                          # Stage 2: CSV loader, validation, quality reports, candle store
+│   ├── domain/                        # Stage 1: immutable domain models, enums, events, protocols
 │   └── logging/                       # UTC JSON structured logging & recursive secret redaction
 ├── tests/
 │   ├── conftest.py                    # Isolated environment & logger fixtures
-│   └── unit/                          # Stage 0 unit tests (config, logging, stage boundaries)
+│   └── unit/                          # Unit tests (config, logging, domain, data, import boundaries)
 ├── .env.example                       # Safe environment variable template
 ├── .gitignore                         # Secret, virtualenv, cache & artifact exclusions
 ├── pyproject.toml                     # Package metadata, Ruff, Mypy, Pytest & Coverage config
@@ -111,6 +115,42 @@ logger.info("Stage 0 initialized", extra={"exchange": config.market.exchange})
 
 ---
 
+## Historical Market Data (Stage 2)
+
+Stage 2 loads and validates **local historical OHLCV CSV files** (no exchange or network access). Full details are in `docs/architecture.md` Section 8.
+
+**Expected CSV format** (UTC timestamps with explicit offset; `symbol`/`timeframe` columns optional):
+
+```csv
+symbol,timeframe,open_time,close_time,open,high,low,close,volume,is_closed
+BTC/USDT,5m,2026-01-15T12:00:00.000Z,2026-01-15T12:05:00.000Z,100.10,100.90,100.05,100.50,12.500,true
+```
+
+**Usage:**
+
+```python
+from datetime import UTC, datetime
+from pathlib import Path
+
+from tradingbot.data import HistoricalCandleStore, load_dataset_configs, load_historical_csv
+from tradingbot.domain import Timeframe
+
+store = HistoricalCandleStore()
+for dataset in load_dataset_configs(Path("config/datasets.example.yaml")):
+    result = load_historical_csv(dataset)          # raises DatasetValidationError on fatal errors
+    print(result.report.status, result.report.gap_count)
+    store.add_dataset(result)
+
+snapshot = store.create_snapshot(
+    "BTC/USDT", Timeframe.M5, as_of=datetime(2026, 1, 15, 18, 0, tzinfo=UTC), lookback=200
+)
+snapshot.require_decision_ready()  # blocks stale, gapped, incomplete, or degraded data
+```
+
+Behavior highlights: naive timestamps are rejected; duplicates, out-of-order, and misaligned rows are rejected (never reordered or merged); missing intervals are reported and never filled; incomplete candles are rejected by default (`incomplete_candle_policy`); every issue is traceable to a file and row number. Known limitations are listed in `docs/architecture.md` Section 8.9.
+
+---
+
 ## Running Verification Checks
 
 Run the full quality gate from the activated `.venv`:
@@ -133,4 +173,4 @@ Run the full quality gate from the activated `.venv`:
 
 ## Roadmap Status
 
-See `docs/progress.md` and `docs/master_spec.md` for stage-by-stage acceptance criteria (Stage 0 complete; Stage 1 — Domain Architecture & Contracts next).
+See `docs/progress.md` and `docs/master_spec.md` for stage-by-stage acceptance criteria (Stages 0-2 complete; Stage 3 - Indicator Engine is not started and awaits separate approval).

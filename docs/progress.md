@@ -6,7 +6,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **Stage 0** | Project Bootstrap | **Complete** | Disabled (Fail-Closed) | Scaffold, typed config, UTC JSON logging, secret redaction, CI, 46 unit tests passing |
 | **Stage 1** | Architecture & Contracts | **Complete** | Disabled (Fail-Closed) | Immutable domain models, enums, exceptions, events, protocols, `docs/architecture.md`, 110 unit tests passing (95.48% coverage) |
-| **Stage 2** | Market Data Engine | Not Started | Disabled | Historical loader, candle validation, UTC & closed-bar checks |
+| **Stage 2** | Market Data Engine | **Complete** | Disabled (Fail-Closed) | Local-CSV loader, validation, `DataQualityReport`, in-memory `HistoricalCandleStore`, look-ahead-safe snapshots, dataset config, 269 unit tests passing (96.61% coverage) |
 | **Stage 3** | Indicator Engine | Not Started | Disabled | Pure, zero-leakage EMA, SMA, RSI, ATR, ADX, BB, Donchian |
 | **Stage 4** | Regime Detector | Not Started | Disabled | Deterministic regime classification with precedence rules |
 | **Stage 5** | Strategy Modules | Not Started | Disabled | Trend, Mean-Reversion, Momentum-Breakout (isolated from execution) |
@@ -43,3 +43,23 @@
   - `.\.venv\Scripts\python.exe -m ruff format --check src tests` -> Passed (`27 files already formatted`)
   - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 27 source files`)
   - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`110 passed in 0.85s`, `95.48%` total branch coverage)
+
+---
+
+## Stage 2 — Acceptance Criteria & Verification Evidence
+
+- **Scope**: Historical, exchange-independent, local-CSV market data only. No exchange connectivity, streaming, strategies, indicators, regime detection, scoring, portfolio, risk, backtest, or database code. Stage 3 (Indicator Engine) has **not** been started.
+- **CSV loader** (`src/tradingbot/data/csv_loader.py`): documented schema, exact `Decimal` parsing, UTC-normalized timestamps (naive/epoch rejected), configurable header mapping, optional symbol/timeframe columns, UTF-8 (BOM tolerated).
+- **Validation** (`validation.py`, `csv_loader.py`): required columns, types, positive prices, non-negative volume, OHLC integrity, interval consistency, symbol/timeframe consistency, closed vs. incomplete semantics, duplicates, ordering, alignment, missing intervals, empty datasets. Nothing is silently repaired, sorted, merged, or discarded; every issue carries file and row number.
+- **Quality reporting** (`quality.py`): frozen, JSON-round-trippable `DataQualityReport` with enforced accounting and status invariants; fatal errors are separated from warnings.
+- **Missing data**: gaps are reported (warning, or fatal via `gaps_are_fatal`) and never synthesized, interpolated, or forward-filled.
+- **Access layer** (`store.py`): `HistoricalCandleStore` implements `MarketDataProvider` and `CandleRepository`; deterministic ordering, non-mutating reads, symbol/timeframe/time-range filtering, and `MarketSnapshot` creation using only candles known at `as_of`.
+- **Integrity**: no future leakage, window-level gap/stale/degraded/incomplete detection, INVALID diagnostic series never yield `OK` snapshots, and `MarketSnapshot.require_decision_ready()` is respected (tested).
+- **Dataset config** (`config.py`, `config/datasets.example.yaml`): frozen Pydantic models, safe defaults (`strict`, `REJECT` incomplete policy, `EXCLUSIVE` close time), `EXCHANGE` source type rejected, unknown/credential keys rejected.
+- **Architecture**: domain remains free of data infrastructure; `data` depends only on `domain`, `logging`, `pydantic`, `PyYAML`, and safe stdlib modules; inner layers never import `data`. All AST-enforced. Documented in `docs/architecture.md` Section 8.
+- **Verification checks executed**:
+  - `.\.venv\Scripts\python.exe -m ruff check src tests` -> Passed (`All checks passed!`)
+  - `.\.venv\Scripts\python.exe -m ruff format --check src tests` -> Passed (`39 files already formatted`)
+  - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 39 source files`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`269 passed`, `96.61%` total branch coverage; the 90% threshold is unchanged)
+- **Known limitations**: whole-file in-memory loading; alignment relative to consecutive candles (market closures are indistinguishable from gaps); duplicates rejected wholesale; one dataset per `(symbol, timeframe)`; in-memory, non-thread-safe store; no Parquet/database; no price-outlier detection. See `docs/architecture.md` Section 8.9.

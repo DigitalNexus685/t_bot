@@ -1,4 +1,4 @@
-# Domain Architecture & Contract Specification (Stage 1)
+# Architecture & Contract Specification (Stages 1-2)
 
 ## 1. Architectural Layering & Dependency Rule
 
@@ -27,7 +27,7 @@
 ```
 
 ### Hard Dependency Rules
-1. **`tradingbot.domain` never imports `tradingbot.config`, `tradingbot.logging`, database drivers, HTTP clients, or exchange SDKs (`ccxt`, etc.).** This boundary is enforced automatically by AST inspection in `tests/unit/test_bootstrap_smoke.py`.
+1. **`tradingbot.domain` never imports `tradingbot.config`, `tradingbot.logging`, `tradingbot.data`, database drivers, HTTP clients, or exchange SDKs (`ccxt`, etc.).** This boundary is enforced automatically by AST inspection in `tests/unit/test_bootstrap_smoke.py`. The Stage 2 data layer (Section 8) sits outside the domain and may depend on it, never the reverse.
 2. **Inside `tradingbot.domain`, dependencies form a strict acyclic DAG**:
    - `exceptions.py` $\leftarrow$ `enums.py` $\leftarrow$ `primitives.py` $\leftarrow$ `{market.py, signals.py, orders.py, positions.py, risk.py}` $\leftarrow$ `events.py` $\leftarrow$ `interfaces.py`.
 3. **Strategies cannot access execution or mutate state**: The `Strategy` protocol accepts an immutable `MarketSnapshot` and returns `Signal | None`. It has no reference to `ExecutionAdapter`, `OrderRepository`, or mutable `Position` objects.
@@ -125,5 +125,120 @@ MarketSnapshot ──► Strategy.evaluate() ──► Signal (directional hypot
 - **ADR-003 (Synchronous Structural Protocols)**: Stage 1 interfaces use minimal synchronous `typing.Protocol` definitions so backtesting (Stage 8), unit tests, and repository adapters remain deterministic without forcing `async/await` across pure domain/research layers.
 
 ### Unresolved Decisions Deferred to Upcoming Stages
-1. **Stage 2 Historical Storage Format**: Choose primary on-disk format (`Parquet` vs. `CSV`) for `MarketDataProvider` / `CandleRepository` implementations (note: `Parquet` requires `pyarrow` wheel verification on target Python versions, whereas `CSV` needs zero C++ dependencies).
-2. **Stage 2 Target Exchange Identifier**: Select the single MVP spot exchange so symbol/tick/lot metadata rules can be documented accurately before Stage 7/10.
+1. ~~**Stage 2 Historical Storage Format**~~ — **Resolved in Stage 2**: local CSV (zero new dependencies). See Section 8. Parquet remains a possible later optimization behind the same access layer.
+2. **Target Exchange Identifier**: Select the single MVP spot exchange so symbol/tick/lot metadata rules can be documented accurately before Stage 7/10. Stage 2 is exchange-independent and does not need this decision.
+
+---
+
+## 8. Market Data Engine (Stage 2)
+
+Stage 2 adds `tradingbot.data`: a historical, exchange-independent, local-CSV pipeline. It performs **no network access, streaming, exchange connectivity, indicator, strategy, risk, or backtest logic**.
+
+### 8.1 Layering and Dependency Graph
+
+```text
+config/datasets.yaml ─► data.config ─┐
+                                      ▼
+CSV file ─► data.csv_loader ─► data.validation ─► data.quality
+                  │                                   ▲
+                  ▼                                   │
+          DatasetLoadResult ──► data.store (HistoricalCandleStore)
+                                      │
+                                      ▼
+                       MarketSnapshot / Candle (tradingbot.domain)
+```
+
+- Module DAG inside `tradingbot.data`: `quality` $\leftarrow$ `exceptions` $\leftarrow$ `validation`; `config` $\leftarrow$ `csv_loader` $\leftarrow$ `store`.
+- `tradingbot.data` may import `tradingbot.domain` and `tradingbot.logging` (plus `pydantic`, `PyYAML`, stdlib). It must **not** import `tradingbot.config`, network, database, or subprocess modules.
+- `tradingbot.domain`, `tradingbot.config`, and `tradingbot.logging` never import `tradingbot.data`. Both directions are AST-enforced in `tests/unit/test_bootstrap_smoke.py`.
+
+### 8.2 CSV Format
+
+Header row required (line 1). Canonical columns:
+
+| Column | Required | Meaning |
+| :--- | :--- | :--- |
+| `symbol` | optional | Must match the dataset config (case-insensitive) if present. |
+| `timeframe` | optional | Must match the dataset config (for example `5m`) if present. |
+| `open_time` | yes | Bar open, ISO-8601 **with explicit offset** (`Z` or `+HH:MM`). |
+| `close_time` | yes | Bar end; see close-time semantics below. |
+| `open`, `high`, `low`, `close` | yes | Positive plain decimals. |
+| `volume` | yes | Non-negative plain decimal. |
+| `is_closed` | yes | Exactly `true`, `false`, `1` or `0` (case-insensitive). |
+
+```csv
+symbol,timeframe,open_time,close_time,open,high,low,close,volume,is_closed
+BTC/USDT,5m,2026-01-15T12:00:00.000Z,2026-01-15T12:05:00.000Z,100.10,100.90,100.05,100.50,12.500,true
+BTC/USDT,5m,2026-01-15T12:05:00.000Z,2026-01-15T12:10:00.000Z,101.10,101.90,101.05,101.50,9.250,true
+```
+
+Column names can be remapped through `csv_schema`; `symbol`/`timeframe` columns can be disabled by setting them to `null`. Files are UTF-8 (a BOM is tolerated). Blank lines are warned about and never counted as rows. Unknown extra columns are ignored with a warning.
+
+### 8.3 Timestamp Conventions
+
+- All timestamps are normalized to UTC. **Naive timestamps, date-only values, epoch integers, and free-form text are rejected.**
+- Candles use the domain's half-open `[open_time, close_time)` interval, with `close_time == open_time + timeframe.duration`.
+- `close_time_semantics` (default `EXCLUSIVE`) can be set to `INCLUSIVE_LAST_MILLISECOND` for vendor files that store the bar's last instant (for example `12:04:59.999`). Exactly 1 ms is added, and the result must still equal the exact bar boundary; no other adjustment is ever applied.
+- Decimals are parsed from text only (a strict plain-decimal grammar, scientific notation allowed) so `NaN`, `Infinity`, `1_000`, and `1,5` are rejected and no float is involved.
+
+### 8.4 Validation (never silently repairs, sorts, merges or discards)
+
+| Check | Result |
+| :--- | :--- |
+| Missing/duplicate required header column | Fatal; loading stops, nothing is read. |
+| Wrong field count, bad timestamp/decimal/boolean, OHLC or price/volume violation, bad close_time | Fatal row error (`CORRUPT_ROW`, `INVALID_*`); the row is rejected. |
+| Symbol/timeframe label mismatch | Fatal row error. |
+| Duplicate `open_time` | Fatal; **every** occurrence is rejected (no arbitrary winner). |
+| Out-of-order row | Fatal; rejected, never reordered. |
+| Step not a whole multiple of the timeframe | Fatal (`MISALIGNED_INTERVAL`). |
+| Missing intervals | Warning by default; fatal with `gaps_are_fatal: true`. Nothing is ever synthesized, interpolated, or forward-filled. |
+| Empty file / header-only file | Fatal (`EMPTY_FILE` / `EMPTY_DATASET`). |
+| Unreadable file or invalid UTF-8 | `DatasetFileError` (no report possible). |
+
+Every issue carries `source_file`, `row_number` (physical line, header is line 1), `column`, and a truncated `raw_value`.
+
+### 8.5 Quality Reporting
+
+`DataQualityReport` (frozen, JSON round-trippable) contains: source file name and SHA-256, symbol, timeframe, `rows_read`, `valid_rows`, `invalid_rows`, `excluded_rows`, `duplicate_count`, `gap_count`, `missing_interval_count`, `first_candle_time` / `last_candle_time` (candle `open_time`), `closed_candle_count`, `incomplete_candle_count`, `errors`, `warnings`, exact `error_count` / `warning_count`, `issues_truncated`, `gaps`, and a dataset `status` (`DataQualityStatus`).
+
+- Accounting invariant: `rows_read == valid_rows + invalid_rows + excluded_rows`; the model validator also enforces status/error consistency.
+- Status precedence: `INVALID` (any error) > `INCOMPLETE` (incomplete tail kept) > `GAP_DETECTED` > `DEGRADED` (non-cosmetic warnings such as excluded candles) > `OK`.
+- Listed issues are capped by `max_reported_issues`; counts stay exact and `issues_truncated` is set.
+- `strict: true` (default) raises `DatasetValidationError` (with `.report`) on any fatal error. `strict: false` is a diagnostic mode returning valid rows plus an `INVALID` report; the store never lets such a series produce an `OK` snapshot.
+
+### 8.6 Incomplete-Candle Behavior (`incomplete_candle_policy`)
+
+- `REJECT` (default): any `is_closed=false` row is a fatal error.
+- `KEEP_AS_TAIL`: only the final row may be incomplete; it is kept, reported, and the dataset becomes `INCOMPLETE`. Any other incomplete row is fatal.
+- `EXCLUDE`: incomplete rows are excluded, counted in `excluded_rows`, and reported (dataset `DEGRADED`).
+
+### 8.7 Access Interfaces (`HistoricalCandleStore`)
+
+- Implements both `MarketDataProvider` and `CandleRepository` (runtime-checkable Protocols from Stage 1).
+- `fetch_candles` / `get_candles(symbol, timeframe, start, end)`: returns an immutable, ascending tuple of candles **fully contained** in `[start, end)` (`start <= open_time` and `close_time <= end`); a bar still forming at `end` is never returned. Naive times or `end <= start` raise `ValueError`.
+- `save_candles`: in-memory, idempotent, atomic. Conflicting or grid-misaligned candles raise `CandleConflictError`; series that came from a loaded dataset are read-only (`ReadOnlySeriesError`).
+- `create_snapshot(symbol, timeframe, as_of, lookback, ...)` builds a `MarketSnapshot` using only closed candles with `close_time <= as_of` (no look-ahead). `latest_bar_time` is the `close_time` of the latest closed candle; default allowed staleness is one timeframe duration. Quality precedence: `INVALID` > `INCOMPLETE` > `GAP_DETECTED` (gap inside the window) > `STALE` > `DEGRADED` (fewer than `lookback` candles) > `OK`. Regime is `UNKNOWN` and features are empty. Callers must still call `MarketSnapshot.require_decision_ready()`.
+
+### 8.8 Dataset Configuration
+
+`HistoricalDatasetConfig` (frozen, `extra="forbid"`, so credential-style keys are rejected) is loaded from YAML by `load_dataset_configs` (see `config/datasets.example.yaml`). `symbol`, `timeframe`, and `source_type` are required; `source_type` may be `HISTORICAL_FILE` or `SYNTHETIC` but never `EXCHANGE`. Relative paths resolve against the YAML file's directory.
+
+```yaml
+datasets:
+  - path: ../data/raw/btcusdt_5m.csv
+    symbol: BTC/USDT
+    timeframe: 5m
+    source_type: HISTORICAL_FILE
+    incomplete_candle_policy: REJECT
+    strict: true
+```
+
+### 8.9 Known Limitations
+
+- The whole file is read into memory (no streaming or chunking); suited to research-scale CSVs.
+- Interval alignment is relative to consecutive accepted candles, not an absolute exchange grid or trading calendar, so the loader cannot tell a legitimate market closure from a missing bar (both are reported as gaps).
+- Duplicates are rejected wholesale rather than resolved by a configurable rule.
+- One dataset per `(symbol, timeframe)`; no multi-file merging or resampling.
+- The store is in-memory and not thread-safe; there is no persistent database or Parquet support.
+- Extremely large decimal exponents accepted by the Stage 1 `Decimal` primitives are not separately bounded.
+- Stage 2 does not assess price outliers or volume anomalies; only structural integrity is validated.
