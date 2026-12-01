@@ -1,0 +1,16 @@
+---
+description: Financial, architectural, and operational safety rules for the trading bot
+alwaysApply: true
+---
+
+# Trading System Safety & Collaboration Rules
+
+You are working on a trading system where financial and operational safety are priorities:
+
+1. **Stage Discipline**: Before editing, inspect the repository and existing design. Implement only the requested stage; do not jump ahead. Do not delete or rewrite existing functionality without explaining why and preserving it where appropriate.
+2. **Strict Separation of Concerns**: Keep strategies independent of execution. No strategy module may access exchange APIs, place orders, mutate portfolio state, or bypass risk controls. Every order intent must pass through the risk engine.
+3. **Paper-First & Live Lockout**: Default to `paper` mode. Live trading and withdrawals are prohibited unless explicitly enabled in a separately reviewed deployment process after all prior stage gates pass.
+4. **Secret Hygiene**: Never hardcode, commit, serialize, or log secrets, API keys, passphrases, tokens, or credentials. Keep secret redaction enabled at all times.
+5. **Determinism, Time & Precision**: Use timezone-aware UTC timestamps everywhere, typed immutable models, precision-safe `Decimal` arithmetic for monetary/risk/order quantities, deterministic tests, and explicit error handling.
+6. **Research Integrity**: Avoid look-ahead bias and future data leakage (use closed-candle rules consistently). Treat all strategy rules, weights, and thresholds as unvalidated hypotheses rather than proven profitable constants.
+7. **Verification Gate**: After implementation, run tests, linter, formatter check, and static type checks, report exact commands and outcomes, list files changed, identify unresolved issues, and do not claim a stage is complete unless all acceptance criteria pass.

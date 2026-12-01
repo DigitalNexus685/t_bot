@@ -1,0 +1,17 @@
+# Pinned runtime + development dependencies for `tradingbot` (Stage 0)
+-r requirements.lock
+ast_serialize==0.13.1
+colorama==0.4.6
+coverage==7.18.0
+iniconfig==2.3.1
+librt==0.17.0
+mypy==2.4.1
+mypy_extensions==1.2.0
+packaging==26.4
+pathspec==1.1.1
+pluggy==1.7.0
+Pygments==2.21.0
+pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.6
+types-PyYAML==6.0.12.20261122

@@ -1,0 +1,54 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[codz]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+.eggs/
+wheels/
+
+# Secrets, credentials, and environment files (NEVER commit)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*secret*
+*credentials*
+!.cursor/rules/trading-safety.mdc
+
+# Test, lint, and type-check caches / coverage
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Local databases, logs, and market data artifacts
+*.db
+*.sqlite
+*.sqlite3
+logs/
+*.log
+data/raw/
+data/processed/
+data/cache/
+artifacts/
+
+# OS / IDE artifacts
+.DS_Store
+Thumbs.db
+*.swp

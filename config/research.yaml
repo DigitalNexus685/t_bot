@@ -1,0 +1,47 @@
+# Research configuration overlay (Master Specification Section 11).
+# Values below are unvalidated research hypotheses for offline backtesting
+# and paper-mode experimentation only. Live trading remains disabled.
+
+mode: paper
+
+market:
+  exchange: unconfigured
+  market_type: spot
+  symbols: []
+  timeframes:
+    - "5m"
+    - "15m"
+    - "1h"
+    - "4h"
+  require_closed_candles: true
+
+strategies:
+  trend:
+    enabled: true
+    breakout_enabled: true
+    pullback_enabled: true
+  mean_reversion:
+    enabled: true
+  momentum_breakout:
+    enabled: true
+
+risk:
+  risk_fraction: "0.005"
+  max_total_open_risk: "0.02"
+  daily_loss_limit: "0.015"
+  weekly_loss_limit: "0.04"
+  max_drawdown_pause: "0.10"
+  max_positions: 3
+  live_trading_enabled: false
+  allow_withdrawals: false
+
+execution:
+  sandbox: true
+  max_slippage: "0.002"
+  max_spread: "0.0015"
+  order_timeout_seconds: 30
+
+logging:
+  level: INFO
+  json_output: true
+  redact_secrets: true
