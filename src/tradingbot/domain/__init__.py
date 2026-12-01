@@ -28,6 +28,7 @@ from tradingbot.domain.events import (
 )
 from tradingbot.domain.exceptions import (
     CandleIntegrityError,
+    DecimalBoundsError,
     DomainValidationError,
     IncompleteCandleError,
     InvalidStateTransitionError,
@@ -50,6 +51,8 @@ from tradingbot.domain.market import Candle, DataFreshness, MarketSnapshot
 from tradingbot.domain.orders import ExecutionReport, OrderFill, OrderIntent
 from tradingbot.domain.positions import Position
 from tradingbot.domain.primitives import (
+    DEFAULT_DECIMAL_LIMITS,
+    DecimalLimits,
     ExactDecimal,
     FrozenDecimalMap,
     NonEmptyStr,
@@ -59,14 +62,18 @@ from tradingbot.domain.primitives import (
     Symbol,
     UtcDatetime,
     empty_decimal_map,
+    exact_add,
+    exact_sum,
     new_domain_id,
     parse_exact_decimal,
     parse_utc_datetime,
+    validate_decimal_bounds,
 )
 from tradingbot.domain.risk import RiskDecision, RiskLimitsSnapshot
 from tradingbot.domain.signals import Signal
 
 __all__ = [
+    "DEFAULT_DECIMAL_LIMITS",
     "AuditEventRepository",
     "Candle",
     "CandleIntegrityError",
@@ -75,6 +82,8 @@ __all__ = [
     "DataFreshness",
     "DataQualityStatus",
     "DataSourceType",
+    "DecimalBoundsError",
+    "DecimalLimits",
     "DomainEvent",
     "DomainValidationError",
     "EntryType",
@@ -124,7 +133,10 @@ __all__ = [
     "TradingDomainEvent",
     "UtcDatetime",
     "empty_decimal_map",
+    "exact_add",
+    "exact_sum",
     "new_domain_id",
     "parse_exact_decimal",
     "parse_utc_datetime",
+    "validate_decimal_bounds",
 ]

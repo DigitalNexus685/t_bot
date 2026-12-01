@@ -14,6 +14,8 @@ from tradingbot.domain.primitives import (
     PositiveDecimal,
     Symbol,
     UtcDatetime,
+    exact_add,
+    exact_sum,
     new_domain_id,
 )
 
@@ -125,7 +127,7 @@ class ExecutionReport(BaseModel):
 
     @model_validator(mode="after")
     def _validate_execution_report_invariants(self) -> Self:
-        if self.filled_quantity + self.remaining_quantity != self.ordered_quantity:
+        if exact_add(self.filled_quantity, self.remaining_quantity) != self.ordered_quantity:
             raise OrderReconciliationError(
                 f"Quantity conservation failed: filled_quantity ({self.filled_quantity}) + "
                 f"remaining_quantity ({self.remaining_quantity}) != "
@@ -145,7 +147,7 @@ class ExecutionReport(BaseModel):
             raise OrderReconciliationError("ExecutionReport with fee_total > 0 requires fee_asset.")
 
         if self.fills:
-            fills_sum = sum((fill.quantity for fill in self.fills), Decimal("0"))
+            fills_sum = exact_sum(fill.quantity for fill in self.fills)
             if fills_sum != self.filled_quantity:
                 raise OrderReconciliationError(
                     f"Sum of OrderFill quantities ({fills_sum}) mismatches "
