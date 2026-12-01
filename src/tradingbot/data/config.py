@@ -9,7 +9,14 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from tradingbot.data.exceptions import DatasetConfigError
-from tradingbot.domain import DataSourceType, SourceIdentifier, Symbol, Timeframe
+from tradingbot.domain import (
+    DEFAULT_DECIMAL_LIMITS,
+    DataSourceType,
+    DecimalLimits,
+    SourceIdentifier,
+    Symbol,
+    Timeframe,
+)
 
 _CSV_SUFFIX: Final[str] = ".csv"
 
@@ -108,6 +115,8 @@ class HistoricalDatasetConfig(BaseModel):
     `symbol` and `timeframe` are always supplied here, so a dataset can never be unlabeled.
     `source_type` has no default so synthetic fixtures must be labeled explicitly, and it
     can never claim `EXCHANGE` because CSV files are not live exchange feeds.
+    `price_limits` / `volume_limits` bound the digits and scale of CSV decimals; they may be
+    narrower than, but never wider than, the domain ceiling `DEFAULT_DECIMAL_LIMITS`.
     `strict=True` raises on any fatal error; `strict=False` is a diagnostic mode that
     returns valid rows plus an INVALID report which can never be decision-ready.
     """
@@ -126,6 +135,13 @@ class HistoricalDatasetConfig(BaseModel):
     strict: bool = True
     gaps_are_fatal: bool = False
     max_reported_issues: int = Field(default=1000, ge=1, le=100_000)
+    price_limits: DecimalLimits = DEFAULT_DECIMAL_LIMITS
+    volume_limits: DecimalLimits = DEFAULT_DECIMAL_LIMITS
+
+    @field_validator("price_limits", "volume_limits")
+    @classmethod
+    def _require_limits_within_domain_ceiling(cls, value: DecimalLimits) -> DecimalLimits:
+        return value.require_within(DEFAULT_DECIMAL_LIMITS)
 
     @field_validator("path")
     @classmethod

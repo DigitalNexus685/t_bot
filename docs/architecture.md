@@ -71,6 +71,9 @@
 1. **Precision-Safe `Decimal` Arithmetic**:
    - All prices, quantities, volumes, fees, PnL values, risk ratios, scores, and indicator features use `ExactDecimal` (`PositiveDecimal` / `NonNegativeDecimal`).
    - Booleans, `NaN`, and `Infinity` are rejected; floats are converted via `Decimal(str(value))` to prevent IEEE-754 binary expansion; JSON serialization emits exact decimal strings.
+   - **Bounded digits (Stage 2.1)**: every parsed decimal must fit `DecimalLimits` (`DEFAULT_DECIMAL_LIMITS`: `DECIMAL(36, 18)` semantics, i.e. at most 18 integer digits and 18 decimal places on the *normalized* value, plus a 128-character/digit/exponent input cap checked first). Limits constrain digits, not magnitude, so there is no universal price or volume cap: `0.00000001` prices and `10**15` volumes pass, while `1e999999`, `1e-999999`, 19+ integer digits, and 19+ decimal places raise `DecimalBoundsError` (a `DomainValidationError` / `ValueError`). Trailing zeros are ignored for the limits and the original representation is preserved exactly; only `Decimal.as_tuple()` is inspected, so no rounding is involved. Messages never echo the offending input.
+   - **No silent arithmetic rounding (Stage 2.1)**: the default `decimal` context rounds to 28 digits silently. Domain code that adds quantities uses `exact_add` / `exact_sum`, which run in a dedicated context (80 digits, inexact/overflow/underflow/invalid results raise) and bound-check the result; `ExecutionReport` quantity reconciliation uses them. The Stage 0 config decimals share the same bounds check.
+   - Datasets may configure *narrower* `price_limits` / `volume_limits`, never wider than the domain ceiling.
 2. **Deep Immutability**:
    - Every Pydantic domain model sets `ConfigDict(frozen=True, extra="forbid")`.
    - Sequences use `tuple[..., ...]`; feature dictionaries use `FrozenDecimalMap` backed by `types.MappingProxyType` so in-place item mutation (`snapshot.features["x"] = ...`) raises `TypeError` at runtime as well as failing static `mypy` checks.
@@ -179,7 +182,8 @@ Column names can be remapped through `csv_schema`; `symbol`/`timeframe` columns 
 - All timestamps are normalized to UTC. **Naive timestamps, date-only values, epoch integers, and free-form text are rejected.**
 - Candles use the domain's half-open `[open_time, close_time)` interval, with `close_time == open_time + timeframe.duration`.
 - `close_time_semantics` (default `EXCLUSIVE`) can be set to `INCLUSIVE_LAST_MILLISECOND` for vendor files that store the bar's last instant (for example `12:04:59.999`). Exactly 1 ms is added, and the result must still equal the exact bar boundary; no other adjustment is ever applied.
-- Decimals are parsed from text only (a strict plain-decimal grammar, scientific notation allowed) so `NaN`, `Infinity`, `1_000`, and `1,5` are rejected and no float is involved.
+- Decimals are parsed from text only (a strict ASCII plain-decimal grammar, scientific notation allowed) so `NaN`, `Infinity`, `1_000`, `1,5`, and non-ASCII digits are rejected and no float is involved.
+- After the grammar check, prices (`open`/`high`/`low`/`close`) are bounded by `price_limits` and `volume` by `volume_limits` (default: the domain ceiling `DECIMAL(36, 18)`; see Section 4). Violations (for example `1e999999`, `1e-999999`, too many decimal places or integer digits, over-long text) are fatal `DECIMAL_OUT_OF_BOUNDS` row errors with a sanitized message and a truncated `raw_value`. Example narrower limits: `price_limits: {max_precision: 12, max_scale: 4}`.
 
 ### 8.4 Validation (never silently repairs, sorts, merges or discards)
 
@@ -240,5 +244,5 @@ datasets:
 - Duplicates are rejected wholesale rather than resolved by a configurable rule.
 - One dataset per `(symbol, timeframe)`; no multi-file merging or resampling.
 - The store is in-memory and not thread-safe; there is no persistent database or Parquet support.
-- Extremely large decimal exponents accepted by the Stage 1 `Decimal` primitives are not separately bounded.
+- Decimal bounds are digit-based (default 18 integer digits and 18 decimal places); instruments needing more must be handled by an explicit, reviewed change to the domain ceiling. Bounds do not encode per-instrument tick or lot sizes.
 - Stage 2 does not assess price outliers or volume anomalies; only structural integrity is validated.

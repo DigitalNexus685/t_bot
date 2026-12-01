@@ -33,12 +33,20 @@ from tradingbot.data.quality import (
     derive_quality_status,
 )
 from tradingbot.data.validation import ParsedRow, check_sequence, find_gaps
-from tradingbot.domain import Candle, parse_exact_decimal, parse_utc_datetime
+from tradingbot.domain import (
+    Candle,
+    DecimalBoundsError,
+    DecimalLimits,
+    parse_exact_decimal,
+    parse_utc_datetime,
+)
 from tradingbot.logging import get_logger
 
 _LOG = get_logger("data.csv_loader")
 
-_DECIMAL_RE: Final[re.Pattern[str]] = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+_DECIMAL_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII
+)
 _TRUE_VALUES: Final[frozenset[str]] = frozenset({"true", "1"})
 _FALSE_VALUES: Final[frozenset[str]] = frozenset({"false", "0"})
 _MAX_RAW_VALUE_CHARS: Final[int] = 64
@@ -263,7 +271,13 @@ def _parse_timestamp(
         return None
 
 
-def _parse_decimal(raw: str, column: str, line: int, collector: _IssueCollector) -> Decimal | None:
+def _parse_decimal(
+    raw: str,
+    column: str,
+    line: int,
+    collector: _IssueCollector,
+    limits: DecimalLimits,
+) -> Decimal | None:
     if not _DECIMAL_RE.match(raw):
         collector.error(
             IssueCode.INVALID_DECIMAL,
@@ -274,7 +288,16 @@ def _parse_decimal(raw: str, column: str, line: int, collector: _IssueCollector)
         )
         return None
     try:
-        return parse_exact_decimal(raw)
+        return parse_exact_decimal(raw, limits)
+    except DecimalBoundsError as exc:
+        collector.error(
+            IssueCode.DECIMAL_OUT_OF_BOUNDS,
+            f"'{column}' is outside the configured numeric bounds: {exc}",
+            row_number=line,
+            column=column,
+            raw_value=raw,
+        )
+        return None
     except ValueError as exc:
         collector.error(
             IssueCode.INVALID_DECIMAL,
@@ -356,11 +379,12 @@ def _parse_candle(
     _check_label_columns(row, line, columns, config, collector)
     open_time = _parse_timestamp(raw["open_time"], headers["open_time"], line, collector)
     close_time = _parse_timestamp(raw["close_time"], headers["close_time"], line, collector)
-    open_price = _parse_decimal(raw["open"], headers["open"], line, collector)
-    high_price = _parse_decimal(raw["high"], headers["high"], line, collector)
-    low_price = _parse_decimal(raw["low"], headers["low"], line, collector)
-    close_price = _parse_decimal(raw["close"], headers["close"], line, collector)
-    volume = _parse_decimal(raw["volume"], headers["volume"], line, collector)
+    price_limits = config.price_limits
+    open_price = _parse_decimal(raw["open"], headers["open"], line, collector, price_limits)
+    high_price = _parse_decimal(raw["high"], headers["high"], line, collector, price_limits)
+    low_price = _parse_decimal(raw["low"], headers["low"], line, collector, price_limits)
+    close_price = _parse_decimal(raw["close"], headers["close"], line, collector, price_limits)
+    volume = _parse_decimal(raw["volume"], headers["volume"], line, collector, config.volume_limits)
     is_closed = _parse_bool(raw["is_closed"], headers["is_closed"], line, collector)
 
     if (

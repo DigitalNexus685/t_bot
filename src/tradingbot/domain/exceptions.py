@@ -9,6 +9,10 @@ class DomainValidationError(TradingBotDomainError, ValueError):
     """Raised when a domain value or entity violates a business invariant."""
 
 
+class DecimalBoundsError(DomainValidationError):
+    """Raised when a Decimal exceeds configured size, exponent, scale, or precision bounds."""
+
+
 class CandleIntegrityError(DomainValidationError):
     """Raised when candle OHLCV or timestamp boundaries are inconsistent."""
 

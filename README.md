@@ -147,7 +147,7 @@ snapshot = store.create_snapshot(
 snapshot.require_decision_ready()  # blocks stale, gapped, incomplete, or degraded data
 ```
 
-Behavior highlights: naive timestamps are rejected; duplicates, out-of-order, and misaligned rows are rejected (never reordered or merged); missing intervals are reported and never filled; incomplete candles are rejected by default (`incomplete_candle_policy`); every issue is traceable to a file and row number. Known limitations are listed in `docs/architecture.md` Section 8.9.
+Behavior highlights: naive timestamps are rejected; duplicates, out-of-order, and misaligned rows are rejected (never reordered or merged); missing intervals are reported and never filled; incomplete candles are rejected by default (`incomplete_candle_policy`); every issue is traceable to a file and row number. Decimal values are digit-bounded (default 18 integer digits and 18 decimal places, configurable narrower per dataset via `price_limits` / `volume_limits`), so pathological values such as `1e999999` are rejected as `DECIMAL_OUT_OF_BOUNDS`. Known limitations are listed in `docs/architecture.md` Section 8.9.
 
 ---
 

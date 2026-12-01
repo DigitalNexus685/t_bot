@@ -18,6 +18,8 @@ from pydantic import (
     model_validator,
 )
 
+from tradingbot.domain import validate_decimal_bounds
+
 ALLOWED_TIMEFRAMES: Final[frozenset[str]] = frozenset(
     {"1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d", "1w"}
 )
@@ -26,7 +28,12 @@ _SYMBOL_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Z0-9]{2,20}(?:[/_:-][A-Z0-
 
 
 def _parse_exact_decimal(value: object) -> Decimal:
-    """Convert configuration scalars to exact Decimal without binary float drift."""
+    """Convert configuration scalars to bounded exact Decimal without binary float drift."""
+    return validate_decimal_bounds(_parse_decimal_scalar(value))
+
+
+def _parse_decimal_scalar(value: object) -> Decimal:
+    """Convert a configuration scalar to an exact (not yet bounds-checked) Decimal."""
     if isinstance(value, bool):
         raise ValueError("Boolean is not a valid Decimal configuration value.")
     if isinstance(value, Decimal):

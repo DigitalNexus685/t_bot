@@ -63,3 +63,16 @@
   - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 39 source files`)
   - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`269 passed`, `96.61%` total branch coverage; the 90% threshold is unchanged)
 - **Known limitations**: whole-file in-memory loading; alignment relative to consecutive candles (market closures are indistinguishable from gaps); duplicates rejected wholesale; one dataset per `(symbol, timeframe)`; in-memory, non-thread-safe store; no Parquet/database; no price-outlier detection. See `docs/architecture.md` Section 8.9.
+
+---
+
+## Stage 2.1 — Decimal Input Hardening (Complete)
+
+- **Problem**: `parse_exact_decimal` (and the duplicate Stage 0 config parser) accepted pathological values such as `1e999999` / `1e-999999`; default-context `Decimal` arithmetic could round silently.
+- **Fix (narrow)**: `DecimalLimits` / `DEFAULT_DECIMAL_LIMITS` (`DECIMAL(36, 18)` digit semantics, 128-char input cap), `validate_decimal_bounds`, `DecimalBoundsError`, and exact-arithmetic helpers `exact_add` / `exact_sum` (inexact, overflow, underflow, or out-of-bounds results raise). Applied in `parse_exact_decimal`, every domain decimal type, the Stage 0 config decimals, `ExecutionReport` quantity reconciliation, and the CSV loader (per-dataset `price_limits` / `volume_limits`, narrower-only, new `DECIMAL_OUT_OF_BOUNDS` issue code). CSV decimal grammar is now ASCII-only.
+- **Unchanged**: exact `Decimal` representation (no float conversion, no normalization), existing domain/data/snapshot/risk gates, dependencies, and quality-gate configuration. No Stage 3 work was started.
+- **Verification checks executed**:
+  - `.\.venv\Scripts\python.exe -m ruff check src tests` -> Passed (`All checks passed!`)
+  - `.\.venv\Scripts\python.exe -m ruff format --check src tests` -> Passed (`40 files already formatted`)
+  - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 40 source files`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`366 passed`, `96.75%` total branch coverage)
