@@ -7,7 +7,7 @@
 | **Stage 0** | Project Bootstrap | **Complete** | Disabled (Fail-Closed) | Scaffold, typed config, UTC JSON logging, secret redaction, CI, 46 unit tests passing |
 | **Stage 1** | Architecture & Contracts | **Complete** | Disabled (Fail-Closed) | Immutable domain models, enums, exceptions, events, protocols, `docs/architecture.md`, 110 unit tests passing (95.48% coverage) |
 | **Stage 2** | Market Data Engine | **Complete** | Disabled (Fail-Closed) | Local-CSV loader, validation, `DataQualityReport`, in-memory `HistoricalCandleStore`, look-ahead-safe snapshots, dataset config, 269 unit tests passing (96.61% coverage) |
-| **Stage 3** | Indicator Engine | Not Started | Disabled | Pure, zero-leakage EMA, SMA, RSI, ATR, ADX, BB, Donchian |
+| **Stage 3** | Indicator Engine | **Complete** | Disabled (Fail-Closed) | Deterministic Decimal SMA, EMA, RSI, ATR, ADX, Bollinger Bands with explicit warm-up and strict input validation (Donchian and volume features deferred); 565 unit tests passing (96.98% coverage) |
 | **Stage 4** | Regime Detector | Not Started | Disabled | Deterministic regime classification with precedence rules |
 | **Stage 5** | Strategy Modules | Not Started | Disabled | Trend, Mean-Reversion, Momentum-Breakout (isolated from execution) |
 | **Stage 6** | Signal Scoring & Arbitration | Not Started | Disabled | Transparent scoring & conflict resolution |
@@ -76,3 +76,20 @@
   - `.\.venv\Scripts\python.exe -m ruff format --check src tests` -> Passed (`40 files already formatted`)
   - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 40 source files`)
   - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`366 passed`, `96.75%` total branch coverage)
+
+---
+
+## Stage 3 — Indicator Engine (Complete)
+
+- **Scope**: `src/tradingbot/indicators/` only: SMA, EMA, RSI, ATR, ADX and Bollinger Bands. No strategies, regime detection (Stage 4 is **not** started), scoring, entry/exit logic, risk, portfolio, execution, exchange connectivity, streaming, backtesting, optimization, ML or database code. Donchian channels and volume features from the master spec Stage 3 list are deferred. No new dependencies.
+- **Design**: frozen, strict Pydantic specs in a discriminated union; immutable, JSON-serializable `IndicatorSeries` / `IndicatorPoint`; `WARMUP` points carry no values (never zero); `READY` points carry exactly the spec's value names.
+- **Input safety**: `validate_candle_sequence` rejects (never repairs) empty input, mixed symbol/timeframe, incomplete candles, look-ahead beyond `as_of`, naive `as_of`, duplicates, out-of-order, misaligned/overlapping candles and gaps. `calculate_indicators_for_snapshot` enforces `MarketSnapshot.require_decision_ready()` first.
+- **Conventions (approved)**: Wilder smoothing for RSI/ATR/ADX; EMA seeded with the SMA of the first `n` closes; Bollinger uses population standard deviation; degenerate windows use documented neutral values (RSI 50, DI = DX = 0) and stay `READY`.
+- **Precision**: `Decimal` only (AST-enforced no floats); isolated 100-digit working context independent of the ambient context; outputs quantized once to 18 decimal places (round-half-even); out-of-bounds outputs fail closed.
+- **Architecture**: `indicators` imports only `domain`, `pydantic` and stdlib; no other layer imports `indicators` (AST-enforced). Documented in `docs/architecture.md` Section 9.
+- **Verification checks executed**:
+  - `.\.venv\Scripts\python.exe -m ruff check src tests` -> Passed (`All checks passed!`)
+  - `.\.venv\Scripts\python.exe -m ruff format --check src tests` -> Passed (`50 files already formatted`)
+  - `.\.venv\Scripts\python.exe -m mypy src tests` -> Passed (`Success: no issues found in 50 source files`)
+  - `.\.venv\Scripts\python.exe -m pytest --cov=tradingbot --cov-report=term-missing` -> Passed (`565 passed`, `96.98%` total branch coverage; the 90% threshold is unchanged)
+- **Known limitations**: batch (non-incremental) recomputation; Wilder/EMA values depend on the seed so short histories are less converged; closes-only SMA/EMA/RSI/Bollinger; no alternative smoothing or sample-standard-deviation option; neutral degenerate conventions are unvalidated; no Donchian/volume indicators. See `docs/architecture.md` Section 9.8.

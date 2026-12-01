@@ -2,11 +2,11 @@
 
 Modular, systematic, risk-first quantitative trading research and paper-trading platform built in Python 3.12+.
 
-> **Safety Notice**: This repository is currently at **Stage 2 (Market Data Engine) - complete**.
+> **Safety Notice**: This repository is currently at **Stage 3 (Indicator Engine) - complete**.
 > - Default runtime mode is **`paper`**.
 > - **Live trading (`mode: live` or `risk.live_trading_enabled: true`) is disabled and rejected at validation time.**
 > - **Withdrawal permissions (`allow_withdrawals`) are unconditionally prohibited.**
-> - No trading strategies, indicators, exchange connectivity, or execution adapters exist yet. Stage 2 only reads local historical CSV files.
+> - No trading strategies, regime detection, exchange connectivity, or execution adapters exist yet. Stage 2 only reads local historical CSV files; Stage 3 only computes indicator values from validated closed candles.
 
 ---
 
@@ -20,7 +20,7 @@ Modular, systematic, risk-first quantitative trading research and paper-trading 
 
 ---
 
-## Repository Structure (Stages 0-2)
+## Repository Structure (Stages 0-3)
 
 ```text
 t-bot/
@@ -31,13 +31,14 @@ t-bot/
 │   ├── research.yaml                  # Research hypothesis overlay (Spec Section 11)
 │   └── datasets.example.yaml          # Example historical CSV dataset configuration (Stage 2)
 ├── docs/
-│   ├── architecture.md                # Layering, domain contracts, Stage 2 data engine
+│   ├── architecture.md                # Layering, domain contracts, Stage 2 data engine, Stage 3 indicators
 │   ├── master_spec.md                 # Master Development Specification v1.0
 │   └── progress.md                    # Stage tracking & verification evidence
 ├── src/tradingbot/
 │   ├── config/                        # Immutable Pydantic v2 models, YAML+env loader, SHA-256 hash
 │   ├── data/                          # Stage 2: CSV loader, validation, quality reports, candle store
 │   ├── domain/                        # Stage 1: immutable domain models, enums, events, protocols
+│   ├── indicators/                    # Stage 3: SMA, EMA, RSI, ATR, ADX, Bollinger (Decimal, warm-up aware)
 │   └── logging/                       # UTC JSON structured logging & recursive secret redaction
 ├── tests/
 │   ├── conftest.py                    # Isolated environment & logger fixtures
@@ -151,6 +152,29 @@ Behavior highlights: naive timestamps are rejected; duplicates, out-of-order, an
 
 ---
 
+## Indicator Engine (Stage 3)
+
+Stage 3 calculates SMA, EMA, RSI, ATR, ADX and Bollinger Bands from closed candles using exact `Decimal` arithmetic. It produces values only (no signals or decisions). Full details are in `docs/architecture.md` Section 9.
+
+```python
+from decimal import Decimal
+
+from tradingbot.indicators import (
+    AdxSpec, BollingerSpec, EmaSpec, RsiSpec, calculate_indicators_for_snapshot,
+)
+
+emas, rsis, adxs, bands = calculate_indicators_for_snapshot(
+    snapshot,  # decision-readiness (closed, fresh, gap-free, OK quality) is enforced first
+    [EmaSpec(period=20), RsiSpec(period=14), AdxSpec(period=14),
+     BollingerSpec(period=20, multiplier=Decimal(2))],
+)
+rsi = rsis.require_latest_ready().values["value"]  # raises IndicatorNotReadyError during warm-up
+```
+
+Behavior highlights: warm-up points carry no values (never zero); duplicate, out-of-order, gapped, misaligned, mixed, incomplete, and look-ahead candles are rejected rather than repaired; outputs are quantized to 18 decimal places and are independent of the ambient `decimal` context; no floats are used. Indicator periods and multipliers are unvalidated hypotheses. Known limitations are in `docs/architecture.md` Section 9.8.
+
+---
+
 ## Running Verification Checks
 
 Run the full quality gate from the activated `.venv`:
@@ -173,4 +197,4 @@ Run the full quality gate from the activated `.venv`:
 
 ## Roadmap Status
 
-See `docs/progress.md` and `docs/master_spec.md` for stage-by-stage acceptance criteria (Stages 0-2 complete; Stage 3 - Indicator Engine is not started and awaits separate approval).
+See `docs/progress.md` and `docs/master_spec.md` for stage-by-stage acceptance criteria (Stages 0-3 complete; Stage 4 - Market Regime Detector is not started and awaits separate approval).
