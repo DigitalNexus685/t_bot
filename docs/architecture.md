@@ -1,4 +1,4 @@
-# Architecture & Contract Specification (Stages 1-2)
+# Architecture & Contract Specification (Stages 1-3)
 
 ## 1. Architectural Layering & Dependency Rule
 
@@ -246,3 +246,86 @@ datasets:
 - The store is in-memory and not thread-safe; there is no persistent database or Parquet support.
 - Decimal bounds are digit-based (default 18 integer digits and 18 decimal places); instruments needing more must be handled by an explicit, reviewed change to the domain ceiling. Bounds do not encode per-instrument tick or lot sizes.
 - Stage 2 does not assess price outliers or volume anomalies; only structural integrity is validated.
+
+---
+
+## 9. Indicator Engine (Stage 3)
+
+Standalone, deterministic, exchange-independent calculation of SMA, EMA, RSI, ATR, ADX and Bollinger Bands from validated closed candles. It produces **values only**: no signals, regimes, scores, entries, exits, risk, portfolio, execution or exchange access. All formulas, periods and thresholds below are conventions and **unvalidated hypotheses**, not proven profitable settings. Donchian channels and volume features (listed in the master spec Stage 3 deliverables) are intentionally deferred.
+
+### 9.1 Layering and Dependency Graph
+
+```text
+indicators ---> domain          (Candle, MarketSnapshot, Decimal primitives)
+indicators ---> pydantic + stdlib
+```
+
+- `indicators` imports only `tradingbot.domain`, `pydantic` and stdlib (no `data`, `config`, `logging`, network/process/DB modules, `math` or `random`). `domain`, `config`, `logging` and `data` never import `indicators`. Both are AST-enforced in `tests/unit/test_bootstrap_smoke.py`, along with a ban on `float` names and literals inside `indicators`.
+- `Candle` and `MarketSnapshot` are reused, never duplicated. Strategies (Stage 5+) will consume `IndicatorSeries`; indicators never know about strategies.
+- Modules: `models.py` (specs, `IndicatorPoint`, `IndicatorSeries`), `validation.py` (input gate), `calculations.py` (pure math), `engine.py` (public API), `exceptions.py`.
+
+### 9.2 Public API
+
+```python
+from tradingbot.indicators import (
+    AdxSpec, AtrSpec, BollingerSpec, EmaSpec, RsiSpec, SmaSpec,
+    calculate_indicator, calculate_indicators, calculate_indicators_for_snapshot,
+)
+
+series = calculate_indicators_for_snapshot(
+    snapshot,  # MarketSnapshot.require_decision_ready() is enforced first
+    [EmaSpec(period=20), RsiSpec(period=14), BollingerSpec(period=20, multiplier=Decimal(2))],
+)
+latest = series[1].require_latest_ready()      # raises IndicatorNotReadyError during warm-up
+rsi = latest.values["value"]
+```
+
+- `calculate_indicators(candles, specs, *, as_of=None)` and `calculate_indicator(...)` validate the candles once, then compute each spec independently. `calculate_indicators_for_snapshot(snapshot, specs)` calls `snapshot.require_decision_ready()` first (incomplete tail -> `IncompleteCandleError`; stale/gapped/degraded/invalid -> `StaleMarketDataError`) and uses `snapshot.timestamp` as `as_of`.
+- Specs are frozen, strict Pydantic models in a discriminated union (`indicator` field), so they serialize and round-trip through JSON.
+- Results are frozen: `IndicatorSeries(symbol, timeframe, spec, points)` with one `IndicatorPoint(open_time, status, values)` per input candle. `values` is a read-only `Decimal` map serialized as exact strings. `latest_as_of` is the close time of the latest candle (when the value became knowable).
+
+### 9.3 Input Validation (rejected, never repaired)
+
+`validate_candle_sequence` raises `InvalidIndicatorInputError` (a `ValueError`) and **no values are produced** for: empty input, mixed symbols or timeframes, any incomplete candle (`is_closed=False`, anywhere in the series), a candle closing after `as_of` (look-ahead), a naive `as_of`, duplicate timestamps, out-of-order candles, misaligned or overlapping candles, and missing intervals (gaps; the count is reported). Nothing is sorted, filled, interpolated, dropped or de-duplicated. Insufficient history is **not** an error: it yields `WARMUP` points only.
+
+### 9.4 Formulas and Conventions
+
+All indicators use **closes** (and highs/lows where noted) of closed candles; value at candle `t` uses only candles `<= t`. A truncated series reproduces the prefix of the full series exactly (tested).
+
+| Indicator | Definition | First value at index | Candles needed |
+| :--- | :--- | :--- | :--- |
+| SMA(n) | mean of last `n` closes | `n-1` | `n` |
+| EMA(n) | `alpha = 2/(n+1)`; seed = SMA of first `n` closes; `EMA_t = EMA_{t-1} + alpha (P_t - EMA_{t-1})` | `n-1` | `n` |
+| RSI(n), `n>=2` | Wilder: seed `AG`,`AL` = mean gains/losses of first `n` changes; then `AG_t = (AG_{t-1}(n-1) + gain_t)/n` (same for `AL`); `RSI = 100 AG/(AG+AL)` (equals `100 - 100/(1+AG/AL)`) | `n` | `n+1` |
+| ATR(n) | `TR_t = max(H-L, abs(H-C_prev), abs(L-C_prev))` (gaps use the previous close); seed = mean of `TR_1..TR_n`; `ATR_t = (ATR_{t-1}(n-1) + TR_t)/n` | `n` | `n+1` |
+| ADX(n), `n>=2` | `+DM = H_t-H_{t-1}` if larger than `L_{t-1}-L_t` and `>0`, else 0 (and symmetric `-DM`); TR, `+DM`, `-DM` smoothed Wilder-style (seed = sum of indices `1..n`; `S_t = S_{t-1} - S_{t-1}/n + x_t`); `DI = 100 S(DM)/S(TR)`; `DX = 100 abs(+DI - -DI)/(+DI + -DI)`; ADX seed = mean of the first `n` DX; then `ADX_t = (ADX_{t-1}(n-1) + DX_t)/n` | `2n-1` | `2n` |
+| Bollinger(n, k), `n>=2` | middle = SMA(n); sigma = **population** standard deviation (divisor `n`); upper/lower = middle +/- `k` sigma (`0 < k <= 10`) | `n-1` | `n` |
+
+Periods are strict integers (`1..10_000`; `n>=2` where noted). `MAX_PERIOD` and `MAX_BOLLINGER_MULTIPLIER` are engineering guards, not tuned values.
+
+**Degenerate cases (documented neutral conventions, status stays `READY`)**: a window with no price movement gives RSI `50`; zero gains gives RSI `0`; zero losses gives RSI `100`; zero smoothed true range gives `+DI = -DI = 0`; `+DI + -DI = 0` gives `DX = 0`; constant prices give Bollinger bands equal to the mean; zero ranges give ATR `0`. A lower Bollinger band can be zero or negative on a very volatile window and is reported as calculated.
+
+### 9.5 Warm-up Behavior
+
+The first `spec.min_candles - 1` points are `WARMUP`. `WARMUP` points carry **no values** (an empty map): zero is never a placeholder, and `IndicatorPoint` / `IndicatorSeries` validators enforce that `WARMUP` has no values, `READY` has exactly the spec's value names, and warm-up status matches `min_candles`. `require_ready()` / `require_latest_ready()` raise `IndicatorNotReadyError`. Feeding fewer candles than `min_candles` returns an all-`WARMUP` series. Because warm-up length depends on the candles supplied, the engine does not produce values for candles before the first supplied one; callers must supply enough history. Wilder/EMA recursions depend on their seed, so values early in a series differ slightly from a longer history; real use should discard additional history for convergence (a documented hypothesis, not a validated number).
+
+### 9.6 Precision Handling
+
+- Arithmetic is `Decimal` only; no binary floats anywhere in the package (AST-enforced).
+- Every calculation runs in a dedicated local `decimal` context (100 significant digits, round-half-even, `InvalidOperation`/`DivisionByZero`/`Overflow`/`Underflow` trapped), so results never depend on the caller's ambient context (tested with a 5-digit ambient context). With inputs bounded by the Stage 2.1 limits (18 integer + 18 decimal digits), sums, differences and products are exact; only division and square root round, at about `1e-100` relative error.
+- Recursive state is carried at working precision. Each **output** value is quantized once to exactly 18 decimal places (round-half-even), so a value never accumulates output-rounding error.
+- Output values pass through the domain `Decimal` bounds; an indicator value that exceeds them (for example an extreme Bollinger band) raises a Pydantic `ValidationError` instead of returning an out-of-bounds value (fail closed).
+- Specs' `multiplier` uses the exact bounded `PositiveDecimal` type, so `1e999999`, `NaN` and infinities are rejected.
+
+### 9.7 Verification Strategy
+
+Expected values are independent of the implementation: hand-derived worked examples (SMA, EMA, RSI, ATR with a gap, ADX, Bollinger including `sqrt(2/3)`), plus exact-rational (`fractions.Fraction`) reference implementations in `tests/unit/indicator_reference.py` that use different algebraic forms (RSI via `100 - 100/(1+RS)`, ATR/ADX average-form smoothing, Bollinger via `E[x^2] - E[x]^2` with an integer square root) on a deterministic pseudo-random OHLC walk. Further tests cover warm-up boundaries, invalid periods, flat/constant series, zero gains/losses, ordering, duplicates, gaps, incomplete candles, `as_of` look-ahead, snapshot gating, determinism, ambient-context independence, no-look-ahead prefix stability, serialization and output bounds.
+
+### 9.8 Known Limitations
+
+- Calculations are full-series batch recomputations (no incremental/streaming update); historical and snapshot windows only.
+- Warm-up equals the minimum candle count; Wilder smoothing keeps long-run memory of the seed, so very short histories are less converged than long ones.
+- Closes-only SMA/EMA/RSI/Bollinger; no alternative price source selection, no alternative smoothing (for example Cutler RSI, simple-average ATR) and no sample-standard-deviation option.
+- Neutral degenerate-case conventions (RSI 50, DI/DX 0) are documented choices, not market-validated.
+- One `symbol` and `timeframe` per call; no multi-timeframe alignment; no volume-based indicators; no Donchian channels (deferred).
+- Output values are limited by the domain Decimal bounds (see 9.6).
